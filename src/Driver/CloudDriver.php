@@ -11,6 +11,8 @@
 
 namespace FoF\CloudAssets\Driver;
 
+use Aws\CommandInterface;
+use Aws\Middleware;
 use Aws\S3\S3Client;
 use Flarum\Filesystem\DriverInterface;
 use Flarum\Foundation\Config as FlarumConfig;
@@ -215,16 +217,22 @@ class CloudDriver implements DriverInterface
         $clientConfig = $this->clientConfig($config);
         $client = new S3Client($clientConfig);
 
+        if (! $this->config->supportsObjectAcls()) {
+            $this->withoutAcls($client);
+
+            // Retaining it means reading the source's ACL before every copy,
+            // which R2 and MinIO do not implement and AWS only answers to
+            // credentials granted `s3:GetObjectAcl`.
+            $config['retain_visibility'] = false;
+        }
+
         $detector = new FinfoMimeTypeDetector(inconclusiveMimetypes: static::INCONCLUSIVE_MIME_TYPES);
 
         $adapter = new FlysystemAwsS3V3Adapter(
             $client,
             $clientConfig['bucket'],
             (string) ($clientConfig['root'] ?? ''),
-            // On a provider without object ACLs the converter has nothing to
-            // act on — R2 accepts `x-amz-acl` and ignores it — so the value
-            // here is not a guarantee of anything. Kept as declared so a
-            // provider that does honour ACLs gets the disk's own intent.
+            // Sent with a write only where ACLs are supported; see withoutAcls().
             new PortableVisibilityConverter($config['visibility'] ?? Visibility::PRIVATE),
             $detector,
             $this->writeOptions($config),
@@ -249,7 +257,7 @@ class CloudDriver implements DriverInterface
                 'visibility',
             ])),
             $adapter,
-            $clientConfig,
+            $clientConfig + ['report' => true],
             $client
         );
 
@@ -278,9 +286,21 @@ class CloudDriver implements DriverInterface
     }
 
     /**
-     * @param array<string, mixed> $config
-     * @return array<string, mixed>
+     * Leaving `ACL` out of the write options does not stop one being sent:
+     * Flysystem then derives it from the disk's visibility, and the SDK's
+     * uploader defaults to `private`.
      */
+    protected function withoutAcls(S3Client $client): void
+    {
+        $client->getHandlerList()->appendInit(Middleware::mapCommand(function (CommandInterface $command) {
+            if (in_array($command->getName(), ['PutObject', 'CreateMultipartUpload', 'CopyObject'], true)) {
+                unset($command['ACL']);
+            }
+
+            return $command;
+        }), 'cloud-assets.without-acls');
+    }
+
     /**
      * Options sent with every write.
      *

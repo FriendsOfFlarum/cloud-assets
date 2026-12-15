@@ -126,7 +126,9 @@ class CopyAssetsCommand extends Command
                     }
 
                     try {
-                        $target->writeStream($relative, $stream);
+                        if (! $target->writeStream($relative, $stream)) {
+                            throw new \RuntimeException('could not be written');
+                        }
                     } finally {
                         if (is_resource($stream)) {
                             fclose($stream);

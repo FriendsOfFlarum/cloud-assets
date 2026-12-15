@@ -12,6 +12,9 @@
 namespace FoF\CloudAssets\Filesystem;
 
 use Illuminate\Filesystem\AwsS3V3Adapter;
+use League\Flysystem\UnableToCopyFile;
+use League\Flysystem\UnableToMoveFile;
+use League\Flysystem\UnableToWriteFile;
 
 /**
  * A bucket-backed disk that stamps each file with a suitable `Cache-Control`.
@@ -90,6 +93,20 @@ class CloudDisk extends AwsS3V3Adapter
     public function writeStream($path, $resource, array $options = []): bool
     {
         return parent::writeStream($path, $resource, $this->withCacheControl($path, $options));
+    }
+
+    /**
+     * Laravel turns a refused write into a `false` that `assets:publish` and
+     * the avatar uploader ignore, so the log is the only trace of it. Failed
+     * reads are left out: asking for a file that is not there is routine.
+     *
+     * @param \Throwable $exception
+     */
+    protected function report($exception): void
+    {
+        if ($exception instanceof UnableToWriteFile || $exception instanceof UnableToCopyFile || $exception instanceof UnableToMoveFile) {
+            parent::report($exception);
+        }
     }
 
     /**
